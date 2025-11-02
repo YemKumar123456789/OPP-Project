@@ -1,0 +1,666 @@
+C++ programe code 
+
+#include <opencv2/opencv.hpp>
+#include <opencv2/dnn.hpp>
+#include <iostream>
+#include <algorithm>
+#include <vector>
+#include <numeric>
+#include <chrono>
+#include <fstream>
+
+using namespace cv;
+using namespace cv::dnn;
+using namespace std;
+
+Mat preprocess_for_mnist(const Mat &src) {
+    cout << "[INFO] Preprocessing image..." << endl;
+
+    Mat gray;
+    if (src.channels() == 3)
+        cvtColor(src, gray, COLOR_BGR2GRAY);
+    else
+        gray = src.clone();
+
+    Mat inverted = 255 - gray;
+    Mat thr;
+    threshold(inverted, thr, 10, 255, THRESH_BINARY);
+
+    vector<vector<Point>> contours;
+    findContours(thr, contours, RETR_EXTERNAL, CHAIN_APPROX_SIMPLE);
+
+    Rect bbox;
+    if (!contours.empty()) {
+        bbox = boundingRect(contours[0]);
+        for (size_t i = 1; i < contours.size(); ++i)
+            bbox |= boundingRect(contours[i]);
+    } else {
+        cout << "[WARNING] No contours detected. Using full image." << endl;
+        bbox = Rect(0, 0, thr.cols, thr.rows);
+    }
+
+    int pad = 15;
+    int x0 = max(0, bbox.x - pad);
+    int y0 = max(0, bbox.y - pad);
+    int x1 = min(thr.cols, bbox.x + bbox.width + pad);
+    int y1 = min(thr.rows, bbox.y + bbox.height + pad);
+
+    Mat cropped = thr(Rect(x0, y0, x1 - x0, y1 - y0)).clone();
+
+    Mat resized;
+    resize(cropped, resized, Size(28, 28), 0, 0, INTER_AREA);
+
+    Mat floatImg;
+    resized.convertTo(floatImg, CV_32F, 1.0 / 255.0);
+
+    Mat blob = blobFromImage(floatImg, 1.0, Size(28, 28), Scalar(), false, false);
+
+    imshow("Original Image", src);
+    imshow("Grayscale", gray);
+    imshow("Thresholded", thr);
+    imshow("Resized (28x28)", resized);
+    waitKey(500);
+
+    return blob;
+}
+
+int main(int argc, char** argv) {
+    cout << "MNIST Digit Recognition (C++ + OpenCV + ONNX)\n";
+
+    if (argc < 3) {
+        cerr << "Usage: " << argv[0] << " <model.onnx> <image.png> [output.txt]\n";
+        cerr << "Example: ./digit_infer advanced_mnist_model.onnx sample.png result.txt\n";
+        return 1;
+    }
+
+    string modelPath = argv[1];
+    string imagePath = argv[2];
+    string outputFile = (argc > 3) ? argv[3] : "result.txt";
+
+    cout << "[INFO] Loading model: " << modelPath << endl;
+
+    Net net = readNetFromONNX(modelPath);
+    if (net.empty()) {
+        cerr << "[ERROR] Failed to load ONNX model: " << modelPath << endl;
+        return -1;
+    }
+
+    cout << "[INFO] Model loaded successfully.\n";
+
+    Mat img = imread(imagePath, IMREAD_UNCHANGED);
+    if (img.empty()) {
+        cerr << "[ERROR] Could not read image: " << imagePath << endl;
+        return -1;
+    }
+
+    cout << "[INFO] Image loaded: " << imagePath << " (" << img.cols << "x" << img.rows << ")\n";
+
+    Mat inputBlob = preprocess_for_mnist(img);
+    net.setInput(inputBlob);
+
+    auto start = chrono::high_resolution_clock::now();
+    Mat out = net.forward();
+    auto end = chrono::high_resolution_clock::now();
+
+    chrono::duration<double, milli> inferTime = end - start;
+    cout << "[INFO] Inference completed in " << inferTime.count() << " ms.\n";
+
+    Mat probMat = out.reshape(1, 1);
+    vector<float> probs;
+    probMat.copyTo(probs);
+
+    vector<int> idx(probs.size());
+    iota(idx.begin(), idx.end(), 0);
+    sort(idx.begin(), idx.end(), [&](int a, int b) { return probs[a] > probs[b]; });
+
+    cout << "\nPrediction Results:\n";
+    for (int i = 0; i < (int)probs.size(); ++i)
+        cout << "Digit " << i << ": " << fixed << setprecision(2) << probs[i] * 100.0f << "%\n";
+
+    cout << "\nTop 3 Predictions:\n";
+    for (int i = 0; i < min(3, (int)probs.size()); ++i) {
+        int d = idx[i];
+        cout << i + 1 << ". Digit " << d << " -> " << probs[d] * 100.0f << "%\n";
+    }
+
+    ofstream fout(outputFile);
+    if (fout.is_open()) {
+        fout << "Digit Recognition Results\n";
+        fout << "==========================\n";
+        for (int i = 0; i < 10; ++i)
+            fout << "Digit " << i << ": " << probs[i] * 100.0f << "%\n";
+        fout << "\nTop Prediction: " << idx[0] << "\n";
+        fout.close();
+        cout << "\n[INFO] Results saved to " << outputFile << endl;
+    } else {
+        cerr << "[WARNING] Could not write to " << outputFile << endl;
+    }
+
+    cout << "\n[INFO] Press any key to exit...\n";
+    waitKey(0);
+    cout << "[INFO] Program finished successfully.\n";
+    return 0;
+}
+
+Pythone code: 
+
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+import numpy as np
+from PIL import Image, ImageDraw, ImageOps, ImageTk
+import tensorflow as tf
+from tensorflow.keras.datasets import mnist
+from tensorflow.keras.models import Sequential, load_model
+from tensorflow.keras.layers import Dense, Flatten, Conv2D, MaxPooling2D, Dropout, BatchNormalization
+import os
+import threading
+import time
+import json
+from datetime import datetime
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+import cv2
+
+
+MODEL_PATH = "advanced_mnist_model.keras"
+HISTORY_PATH = "training_history.json"
+WIDTH, HEIGHT = 280, 280
+DRAW_RADIUS = 8
+
+
+
+def create_advanced_model():
+    """Create a more sophisticated CNN model"""
+    model = Sequential([
+        Conv2D(32, (3,3), activation='relu', input_shape=(28,28,1)),
+        BatchNormalization(),
+        Conv2D(32, (3,3), activation='relu'),
+        MaxPooling2D(2,2),
+        Dropout(0.25),
+        
+        Conv2D(64, (3,3), activation='relu'),
+        BatchNormalization(),
+        Conv2D(64, (3,3), activation='relu'),
+        MaxPooling2D(2,2),
+        Dropout(0.25),
+        
+        Flatten(),
+        Dense(256, activation='relu'),
+        BatchNormalization(),
+        Dropout(0.5),
+        Dense(128, activation='relu'),
+        Dropout(0.3),
+        Dense(10, activation='softmax')
+    ])
+    
+    model.compile(optimizer='adam',
+                  loss='sparse_categorical_crossentropy',
+                  metrics=['accuracy'])
+    return model
+
+def create_or_load_model():
+    if os.path.exists(MODEL_PATH):
+        print("✅ Loading pre-trained advanced CNN model...")
+        return load_model(MODEL_PATH)
+    else:
+        print("⚙️ Training advanced CNN model...")
+        (x_train, y_train), (x_test, y_test) = mnist.load_data()
+        
+       
+        x_train = x_train.astype('float32') / 255.0
+        x_test = x_test.astype('float32') / 255.0
+         
+        x_train = x_train.reshape(-1, 28, 28, 1)
+        x_test = x_test.reshape(-1, 28, 28, 1)
+        
+        model = create_advanced_model()
+        
+        
+        callbacks = [
+            tf.keras.callbacks.EarlyStopping(patience=3, restore_best_weights=True),
+            tf.keras.callbacks.ReduceLROnPlateau(factor=0.5, patience=2)
+        ]
+        
+        history = model.fit(x_train, y_train, 
+                          epochs=10, 
+                          batch_size=128,
+                          validation_data=(x_test, y_test), 
+                          callbacks=callbacks,
+                          verbose=1)
+        
+        loss, acc = model.evaluate(x_test, y_test, verbose=0)
+        print(f"✅ Model trained with accuracy: {acc * 100:.2f}%")
+        model.save(MODEL_PATH)
+        
+       
+        with open(HISTORY_PATH, 'w') as f:
+            json.dump(history.history, f)
+        
+        print("💾 Model and history saved successfully!")
+        return model
+
+model = create_or_load_model()
+
+
+
+root = tk.Tk()
+root.title("🧠 Advanced Handwritten Digit Recognition Pro")
+root.geometry("600x700")
+root.resizable(True, True)
+
+
+notebook = ttk.Notebook(root)
+notebook.pack(fill='both', expand=True, padx=10, pady=10)
+
+
+main_frame = ttk.Frame(notebook)
+notebook.add(main_frame, text="Digit Recognition")
+
+
+training_frame = ttk.Frame(notebook)
+notebook.add(training_frame, text="Model Training")
+
+
+analysis_frame = ttk.Frame(notebook)
+notebook.add(analysis_frame, text="Performance Analysis")
+
+
+canvas_frame = ttk.LabelFrame(main_frame, text="Drawing Area", padding=10)
+canvas_frame.pack(pady=10)
+
+canvas = tk.Canvas(canvas_frame, width=WIDTH, height=HEIGHT, bg="white", bd=4, relief="ridge")
+canvas.pack()
+
+
+brush_frame = ttk.Frame(main_frame)
+brush_frame.pack(pady=5)
+
+tk.Label(brush_frame, text="Brush Size:").pack(side=tk.LEFT)
+brush_size = tk.IntVar(value=DRAW_RADIUS)
+brush_scale = tk.Scale(brush_frame, from_=1, to=20, variable=brush_size, 
+                      orient=tk.HORIZONTAL, length=150)
+brush_scale.pack(side=tk.LEFT, padx=5)
+
+real_time_var = tk.BooleanVar(value=False)
+real_time_cb = tk.Checkbutton(main_frame, text="Real-time Prediction", 
+                             variable=real_time_var)
+real_time_cb.pack(pady=5)
+
+image1 = Image.new("L", (WIDTH, HEIGHT), color=255)
+draw = ImageDraw.Draw(image1)
+
+
+
+def draw_lines(event):
+    x, y = event.x, event.y
+    r = brush_size.get()
+    canvas.create_oval(x - r, y - r, x + r, y + r, fill="black", outline="black")
+    draw.ellipse([x - r, y - r, x + r, y + r], fill=0)
+    
+    if real_time_var.get():
+        predict_digit(live=True)
+
+def enhanced_preprocess_image(img):
+    """Enhanced preprocessing with multiple techniques"""
+    img = ImageOps.invert(img)
+    
+    
+    bbox = img.getbbox()
+    if bbox:
+        img = img.crop(bbox)
+    
+    
+    img = ImageOps.expand(img, border=15, fill=255)
+    
+    img = img.resize((28, 28), Image.Resampling.LANCZOS)
+    
+   
+    img_array = np.array(img).astype("float32") / 255.0
+    
+    
+    img_array = cv2.GaussianBlur(img_array, (3, 3), 0) if cv2 else img_array
+    
+   
+    img_array = img_array.reshape(1, 28, 28, 1)
+    
+    return img_array
+
+def predict_digit(live=False):
+    try:
+        img_array = enhanced_preprocess_image(image1)
+        pred = model.predict(img_array, verbose=0)
+        digit = np.argmax(pred)
+        confidence = np.max(pred) * 100
+        
+        
+        top_3_idx = np.argsort(pred[0])[-3:][::-1]
+        top_3_conf = pred[0][top_3_idx] * 100
+        
+        if not live:
+            result_text = f"Prediction: {digit} ({confidence:.1f}%)"
+            details_text = f"Top 3: {', '.join([f'{i}({c:.1f}%)' for i, c in zip(top_3_idx, top_3_conf)])}"
+            result_label.config(text=result_text)
+            details_label.config(text=details_text)
+            
+            
+            update_confidence_bars(pred[0])
+        else:
+            result_label.config(text=f"Live: {digit} ({confidence:.0f}%)")
+            
+        print(f"Predicted: {digit} ({confidence:.1f}%)")
+        return digit, confidence, pred[0]
+        
+    except Exception as e:
+        messagebox.showerror("Prediction Error", f"Error during prediction: {str(e)}")
+
+def update_confidence_bars(probabilities):
+    """Update the confidence bars for each digit"""
+    for i, (bar, label, prob_label) in enumerate(zip(confidence_bars, digit_labels, prob_labels)):
+        prob = probabilities[i] * 100
+        bar['value'] = prob
+        prob_label.config(text=f"{prob:.1f}%")
+        
+        
+        if prob > 70:
+            bar.configure(style="High.Horizontal.TProgressbar")
+        elif prob > 30:
+            bar.configure(style="Medium.Horizontal.TProgressbar")
+        else:
+            bar.configure(style="Low.Horizontal.TProgressbar")
+
+def clear_canvas():
+    canvas.delete("all")
+    global image1, draw
+    image1 = Image.new("L", (WIDTH, HEIGHT), color=255)
+    draw = ImageDraw.Draw(image1)
+    result_label.config(text="Draw a digit and click Predict")
+    details_label.config(text="")
+    
+    for bar, prob_label in zip(confidence_bars, prob_labels):
+        bar['value'] = 0
+        prob_label.config(text="0.0%")
+
+def save_drawing():
+    file_path = filedialog.asksaveasfilename(
+        defaultextension=".png",
+        filetypes=[("PNG files", "*.png"), ("JPEG files", "*.jpg"), ("All files", "*.*")]
+    )
+    if file_path:
+        image1.save(file_path)
+        messagebox.showinfo("Saved", f"Drawing saved as {file_path}")
+
+def load_drawing():
+    file_path = filedialog.askopenfilename(
+        filetypes=[("Image files", "*.png *.jpg *.jpeg *.bmp"), ("All files", "*.*")]
+    )
+    if not file_path:
+        return
+    
+    try:
+        img = Image.open(file_path).convert("L").resize((WIDTH, HEIGHT))
+        canvas.delete("all")
+        photo = ImageTk.PhotoImage(img)
+        canvas.create_image(0, 0, image=photo, anchor=tk.NW)
+        canvas.image = photo  
+        
+        global image1, draw
+        image1 = img.copy()
+        draw = ImageDraw.Draw(image1)
+        predict_digit()
+    except Exception as e:
+        messagebox.showerror("Error", f"Could not load image: {str(e)}")
+
+def retrain_model():
+    def train_thread():
+        progress_window = tk.Toplevel(root)
+        progress_window.title("Training Progress")
+        progress_window.geometry("300x100")
+        progress_window.transient(root)
+        
+        tk.Label(progress_window, text="Training model... Please wait.").pack(pady=10)
+        progress = ttk.Progressbar(progress_window, mode='indeterminate')
+        progress.pack(pady=5)
+        progress.start()
+        
+        try:
+            if os.path.exists(MODEL_PATH):
+                os.remove(MODEL_PATH)
+            if os.path.exists(HISTORY_PATH):
+                os.remove(HISTORY_PATH)
+                
+            global model
+            model = create_or_load_model()
+            
+            progress_window.destroy()
+            messagebox.showinfo("Training Complete", "Model successfully retrained!")
+            update_training_plots()
+            
+        except Exception as e:
+            progress_window.destroy()
+            messagebox.showerror("Training Error", f"Error during training: {str(e)}")
+    
+    if messagebox.askyesno("Retrain Model", "This will retrain the model from scratch. Continue?"):
+        threading.Thread(target=train_thread, daemon=True).start()
+
+def capture_webcam():
+    """Capture image from webcam (placeholder implementation)"""
+    messagebox.showinfo("Webcam", "Webcam feature would be implemented here with OpenCV")
+
+def export_results():
+    """Export prediction results to file"""
+    try:
+        digit, confidence, probabilities = predict_digit()
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"prediction_{timestamp}.txt"
+        
+        with open(filename, 'w') as f:
+            f.write(f"Digit Recognition Results\n")
+            f.write(f"Timestamp: {datetime.now()}\n")
+            f.write(f"Predicted Digit: {digit}\n")
+            f.write(f"Confidence: {confidence:.2f}%\n\n")
+            f.write("Probability Distribution:\n")
+            for i, prob in enumerate(probabilities):
+                f.write(f"Digit {i}: {prob*100:.2f}%\n")
+        
+        messagebox.showinfo("Export Complete", f"Results saved to {filename}")
+    except Exception as e:
+        messagebox.showerror("Export Error", f"Error exporting results: {str(e)}")
+
+
+
+confidence_frame = ttk.LabelFrame(main_frame, text="Confidence Levels", padding=10)
+confidence_frame.pack(fill='x', padx=10, pady=10)
+
+style = ttk.Style()
+style.configure("High.Horizontal.TProgressbar", background='green')
+style.configure("Medium.Horizontal.TProgressbar", background='orange')
+style.configure("Low.Horizontal.TProgressbar", background='red')
+
+confidence_bars = []
+digit_labels = []
+prob_labels = []
+
+for i in range(10):
+    digit_frame = ttk.Frame(confidence_frame)
+    digit_frame.pack(fill='x', pady=2)
+    
+    digit_label = tk.Label(digit_frame, text=f"{i}:", width=3)
+    digit_label.pack(side=tk.LEFT)
+    
+    bar = ttk.Progressbar(digit_frame, orient='horizontal', length=200, maximum=100)
+    bar.pack(side=tk.LEFT, padx=5)
+    
+    prob_label = tk.Label(digit_frame, text="0.0%", width=6)
+    prob_label.pack(side=tk.LEFT)
+    
+    confidence_bars.append(bar)
+    digit_labels.append(digit_label)
+    prob_labels.append(prob_label)
+
+
+btn_frame = ttk.Frame(main_frame)
+btn_frame.pack(pady=10)
+
+tk.Button(btn_frame, text="Predict (P)", command=predict_digit, 
+          bg="#4CAF50", fg="white", width=12).grid(row=0, column=0, padx=5, pady=2)
+tk.Button(btn_frame, text="Clear (C)", command=clear_canvas, 
+          bg="#f44336", fg="white", width=12).grid(row=0, column=1, padx=5, pady=2)
+tk.Button(btn_frame, text="Save Drawing", command=save_drawing, 
+          width=12).grid(row=1, column=0, padx=5, pady=2)
+tk.Button(btn_frame, text="Load Drawing", command=load_drawing, 
+          width=12).grid(row=1, column=1, padx=5, pady=2)
+tk.Button(btn_frame, text="Webcam Capture", command=capture_webcam, 
+          width=12).grid(row=2, column=0, padx=5, pady=2)
+tk.Button(btn_frame, text="Export Results", command=export_results, 
+          width=12).grid(row=2, column=1, padx=5, pady=2)
+
+
+retrain_btn = tk.Button(main_frame, text="Retrain Model", command=retrain_model, 
+                       bg="#FF9800", fg="white", width=20)
+retrain_btn.pack(pady=5)
+
+
+result_label = tk.Label(main_frame, text="Draw a digit and click Predict", 
+                       font=("Arial", 14, "bold"))
+result_label.pack(pady=5)
+
+details_label = tk.Label(main_frame, text="", font=("Arial", 10), fg="gray")
+details_label.pack(pady=2)
+
+
+def update_training_plots():
+    """Update the training history plots"""
+    if not os.path.exists(HISTORY_PATH):
+        return
+    
+    try:
+        with open(HISTORY_PATH, 'r') as f:
+            history = json.load(f)
+        
+        
+        for widget in training_frame.winfo_children():
+            widget.destroy()
+        
+        
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4))
+        
+      
+        ax1.plot(history.get('accuracy', []), label='Training Accuracy')
+        ax1.plot(history.get('val_accuracy', []), label='Validation Accuracy')
+        ax1.set_title('Model Accuracy')
+        ax1.set_xlabel('Epoch')
+        ax1.set_ylabel('Accuracy')
+        ax1.legend()
+        ax1.grid(True)
+        
+        
+        ax2.plot(history.get('loss', []), label='Training Loss')
+        ax2.plot(history.get('val_loss', []), label='Validation Loss')
+        ax2.set_title('Model Loss')
+        ax2.set_xlabel('Epoch')
+        ax2.set_ylabel('Loss')
+        ax2.legend()
+        ax2.grid(True)
+        
+        plt.tight_layout()
+        
+        
+        canvas_plot = FigureCanvasTkAgg(fig, training_frame)
+        canvas_plot.draw()
+        canvas_plot.get_tk_widget().pack(fill='both', expand=True)
+        
+    except Exception as e:
+        tk.Label(training_frame, text=f"Error loading training history: {str(e)}").pack()
+
+
+update_training_plots()
+
+
+
+def show_model_summary():
+    """Display model architecture summary"""
+    summary_text = tk.Text(analysis_frame, height=15, width=70)
+    summary_text.pack(pady=10, padx=10, fill='both', expand=True)
+    
+    
+    import io
+    from contextlib import redirect_stdout
+    
+    f = io.StringIO()
+    with redirect_stdout(f):
+        model.summary()
+    summary = f.getvalue()
+    
+    summary_text.insert('1.0', summary)
+    summary_text.config(state='disabled')
+
+def test_model_performance():
+    """Test model on MNIST test set and show results"""
+    def test_thread():
+        progress_window = tk.Toplevel(root)
+        progress_window.title("Testing Model")
+        progress_window.geometry("300x100")
+        
+        tk.Label(progress_window, text="Evaluating model on test set...").pack(pady=10)
+        progress = ttk.Progressbar(progress_window, mode='indeterminate')
+        progress.pack(pady=5)
+        progress.start()
+        
+        try:
+            (_, _), (x_test, y_test) = mnist.load_data()
+            x_test = x_test.astype('float32') / 255.0
+            x_test = x_test.reshape(-1, 28, 28, 1)
+            
+            loss, accuracy = model.evaluate(x_test, y_test, verbose=0)
+            
+            progress_window.destroy()
+            
+            result_window = tk.Toplevel(root)
+            result_window.title("Test Results")
+            result_window.geometry("300x150")
+            
+            tk.Label(result_window, text="Model Test Results", 
+                    font=("Arial", 14, "bold")).pack(pady=10)
+            tk.Label(result_window, text=f"Test Loss: {loss:.4f}").pack()
+            tk.Label(result_window, text=f"Test Accuracy: {accuracy*100:.2f}%").pack()
+            
+            tk.Button(result_window, text="OK", command=result_window.destroy).pack(pady=10)
+            
+        except Exception as e:
+            progress_window.destroy()
+            messagebox.showerror("Test Error", f"Error during testing: {str(e)}")
+    
+    threading.Thread(target=test_thread, daemon=True).start()
+
+
+tk.Button(analysis_frame, text="Show Model Summary", 
+          command=show_model_summary, width=20).pack(pady=10)
+tk.Button(analysis_frame, text="Test Model Performance", 
+          command=test_model_performance, width=20).pack(pady=5)
+
+
+
+root.bind("p", lambda e: predict_digit())
+root.bind("c", lambda e: clear_canvas())
+root.bind("<Escape>", lambda e: clear_canvas())
+root.bind("<Control-s>", lambda e: save_drawing())
+root.bind("<Control-o>", lambda e: load_drawing())
+
+
+canvas.bind("<B1-Motion>", draw_lines)
+canvas.bind("<Button-1>", draw_lines)  
+
+
+status_bar = tk.Label(root, text="Ready", bd=1, relief=tk.SUNKEN, anchor=tk.W)
+status_bar.pack(side=tk.BOTTOM, fill=tk.X)
+
+def update_status(event):
+    status_bar.config(text="Draw a digit (0-9) and press 'P' to predict")
+
+canvas.bind("<Enter>", update_status)
+
+
+
+if __name__ == "__main__":
+    print("🚀 Starting Advanced Digit Recognition App...")
+    root.mainloop()
